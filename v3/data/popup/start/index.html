@@ -8,10 +8,10 @@
 </head>
 <body>
   <h1>2FA (Two-Factor Authentication)</h1>
-  <form id="content">
+  <form id="content" autocomplete="off">
     <span>Enter</span>
     <div class="two">
-      <input type="password" id="password" placeholder="Password" minlength="1" required autofocus title="minimum 8 characters for new database">
+      <input type="password" id="password" placeholder="Password" minlength="1" required autofocus autocomplete="off" title="minimum 8 characters for new database">
       <input type="button" id="keepasshelper" accesskey="k" title="Use (K)eePassHelper extension to get the Password">
     </div>
     <span>to</span>
@@ -29,6 +29,7 @@
   </footer>
 
   <script src="../aegis/scrypt.umd.min.js"></script>
+  <script src="polyfill.js"></script>
   <script src="../storage/core.js"></script>
   <script type="module" src="index.mjs"></script>
 </body>

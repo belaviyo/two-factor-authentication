@@ -21,9 +21,9 @@ const switchToTab = async flow => {
     'tab-flow': flow
   });
   chrome.tabs.create({
-    url: 'data/popup/index.html'
+    url: '/data/popup/index.html'
   });
-  window.close();
+  window.top.close();
 };
 
 const open = async (database, keypath) => {
@@ -352,14 +352,8 @@ self.stored.onchange = async e => {
 
   if (handle) {
     try {
-      // If already granted, return true
-      if ((await handle.queryPermission({mode: 'read'})) !== 'granted') {
-        const p = await handle.requestPermission({mode: 'read'});
-
-        if (p !== 'granted') {
-          throw Error('Permission is: ' + p);
-        }
-      }
+      // Origin-private handles need no grant (see storage/core.js).
+      await ensurePermission(handle, 'read');
 
       // is password valid?
       const file = await handle.getFile();

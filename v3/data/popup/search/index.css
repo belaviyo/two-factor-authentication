@@ -9,6 +9,12 @@ body {
       display: none;
     }
   }
+
+  &:not(.firefox) {
+    #saveTop {
+      display: none;
+    }
+  }
 }
 #search-container {
   padding: 10px;

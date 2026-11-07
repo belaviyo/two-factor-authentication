@@ -49,6 +49,70 @@ function checkPermissionMode({mode = 'read'} = {}) {
   return mode;
 }
 
+// Shared permission gate for stored handles. Origin-private (OPFS)
+// storage needs no grant, and Firefox builds may omit the permission
+// methods on handles read back from IndexedDB. A handle without these
+// methods is already usable, so the gate is a no-op for it.
+async function ensurePermission(handle, mode) {
+  if (typeof handle?.queryPermission !== 'function' || typeof handle?.requestPermission !== 'function') {
+    return;
+  }
+
+  if ((await handle.queryPermission({mode})) !== 'granted') {
+    const p = await handle.requestPermission({mode});
+
+    if (p !== 'granted') {
+      throw Error('Permission is: ' + p);
+    }
+  }
+}
+
+// Normalize a stored handle on read. Firefox OPFS handles persisted in
+// IndexedDB may come back without queryPermission/requestPermission,
+// and some builds return a plain {name, kind} clone without methods at
+// all. Re-resolve the live OPFS entry by name when methods are missing,
+// otherwise treat a missing permission method as granted (see above).
+async function normalizeHandle(value) {
+  if (!value || value.kind === 'remote') {
+    return value;
+  }
+
+  let handle = value;
+
+  if (typeof handle.getFile !== 'function' && handle.name) {
+    try {
+      const root = await navigator.storage.getDirectory();
+      const dir = await root.getDirectoryHandle('vaults', {create: false});
+      handle = await dir.getFileHandle(handle.name);
+    }
+    catch {
+      // No OPFS entry (or OPFS unavailable): keep the stored value so
+      // callers surface the original error.
+      return value;
+    }
+  }
+
+  try {
+    if (typeof handle.queryPermission !== 'function') {
+      handle.queryPermission = async () => 'granted';
+    }
+    if (typeof handle.requestPermission !== 'function') {
+      handle.requestPermission = async () => 'granted';
+    }
+    if (typeof handle.isSameEntry !== 'function') {
+      const name = handle.name;
+      handle.isSameEntry = async other => other?.name === name;
+    }
+  }
+  catch (e) {
+    // A non-extensible handle cannot be patched; ensurePermission()
+    // at the call sites covers this case.
+    console.warn(e);
+  }
+
+  return handle;
+}
+
 class Storage {
   #DB_NAME = 'file-storage';
   #db;
@@ -200,18 +264,23 @@ class Storage {
 
       const request = store.get(keypath);
 
-      request.onsuccess = () => {
-        if (request.result.kind === 'remote') {
-          resolve({
-            keypath,
-            value: Storage.remote(request.result)
-          });
+      request.onsuccess = async () => {
+        try {
+          if (request.result?.kind === 'remote') {
+            resolve({
+              keypath,
+              value: Storage.remote(request.result)
+            });
+          }
+          else {
+            resolve({
+              keypath,
+              value: await normalizeHandle(request.result)
+            });
+          }
         }
-        else {
-          resolve({
-            keypath,
-            value: request.result
-          });
+        catch (e) {
+          reject(e);
         }
       };
       request.onerror = e => reject(Error('getHandle, ' + e.target.error));
@@ -257,7 +326,21 @@ class Storage {
         }
       };
       transaction.onerror = e => reject(Error(e.target.error));
-      transaction.oncomplete = () => resolve(values);
+      transaction.oncomplete = async () => {
+        try {
+          const normalized = [];
+          for (const entry of values) {
+            normalized.push({
+              keypath: entry.keypath,
+              value: await normalizeHandle(entry.value)
+            });
+          }
+          resolve(normalized);
+        }
+        catch (e) {
+          reject(e);
+        }
+      };
     });
   }
 }

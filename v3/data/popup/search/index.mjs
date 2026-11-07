@@ -8,11 +8,17 @@ if (top.args.get('mode') === 'detached') {
   document.body.classList.add('detached');
 }
 
+if (navigator.userAgent.toLowerCase().includes('firefox')) {
+  document.body.classList.add('firefox');
+}
+
 const groups = new Map();
 const icons = new Map();
 const map = new Map();
 
 const current = {};
+
+let databaseOpen = false;
 
 // generate hash for icon
 const iconHashFromEntry = async entry => {
@@ -58,14 +64,37 @@ const sorting = {
   }
 };
 
+// The header button signals "vault open" (enabled as soon as the
+// database is loaded), while the footer button signals "unsaved
+// changes" (enabled only after an edit). Keep them distinct here.
+const syncSaveButtons = () => {
+  if (self.saveTop) {
+    self.saveTop.disabled = !databaseOpen;
+  }
+};
+
 const changed = () => {
   self.save.disabled = false;
+  syncSaveButtons();
   onbeforeunload = e => {
     e.preventDefault();
     // required for Chrome
     return (e.returnValue = '');
   };
 };
+
+// Header mirror of the footer Save button (Firefox): delegate to it so
+// both affordances share one save implementation.
+if (self.saveTop) {
+  self.saveTop.onclick = () => {
+    // The footer button is disabled when there are no pending changes,
+    // but the header button signals "DB open" and still saves.
+    if (self.save.onclick) {
+      self.save.disabled = false;
+      self.save.click();
+    }
+  };
+}
 
 const start = async entries => {
   // clean
@@ -259,6 +288,8 @@ onmessage = e => {
 
   sorting.perform(database.entries);
   self.changePassword.disabled = false;
+  databaseOpen = true;
+  syncSaveButtons();
   // start(database.entries);
 
   self.save.onclick = async e => {
@@ -279,13 +310,7 @@ onmessage = e => {
       const handle = o.value;
 
       e.target.value = 'Ask permission...';
-      const p = await handle.queryPermission({mode: 'readwrite'});
-      if (p !== 'granted') {
-        const p = await handle.requestPermission({mode: 'readwrite'});
-        if (p !== 'granted') {
-          throw Error('Permission is: ' + p);
-        }
-      }
+      await ensurePermission(handle, 'readwrite');
 
       e.target.value = 'Read file...';
       const file = await handle.getFile();
@@ -327,10 +352,12 @@ onmessage = e => {
       e.target.value = 'Save';
       onbeforeunload = undefined;
       self.save.disabled = true;
+      syncSaveButtons();
     }
     catch (e) {
       console.error(e);
       self.save.disabled = false;
+      syncSaveButtons();
       parent.command({
         cmd: 'notify',
         type: 'error',
@@ -390,13 +417,7 @@ onmessage = e => {
       const o = await storage.read('handles', keypath);
       const handle = o.value;
 
-      const p = await handle.queryPermission({mode: 'readwrite'});
-      if (p !== 'granted') {
-        const p = await handle.requestPermission({mode: 'readwrite'});
-        if (p !== 'granted') {
-          throw Error('Permission is: ' + p);
-        }
-      }
+      await ensurePermission(handle, 'readwrite');
 
       const file = await handle.getFile();
       const json1 = await new Response(file).json();

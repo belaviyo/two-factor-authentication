@@ -20,6 +20,7 @@ const once = () => {
 
   const form = document.createElement('form');
   form.method = 'dialog';
+  form.autocomplete = 'off';
   form.style = `
     display: flex;
     flex-direction: column;
@@ -36,6 +37,7 @@ const once = () => {
   input = document.createElement('input');
   input.type = 'text';
   input.name = 'value';
+  input.autocomplete = 'off';
   input.style = `
     padding: 5px;
     font-size: 14px;
@@ -75,6 +77,10 @@ const prompt = (message, defaultValue, options) => {
   label.textContent = message || '';
   input.value = defaultValue || '';
   input.type = options?.password ? 'password' : 'text';
+  if (options?.password) {
+    // Prevent Firefox Login Manager from offering to save the vault password
+    input.autocomplete = 'off';
+  }
   dialog.showModal();
   input.focus();
   input.select();
