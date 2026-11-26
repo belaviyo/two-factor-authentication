@@ -12,6 +12,29 @@ const vaultErrorMessage = e => {
   return e?.message || 'Failed to open vault. Try again...';
 };
 
+// notify the host page; fall back to postMessage when direct
+// same-origin access to the host is unavailable
+const notifyParent = (message, type = 'error', extra = {}) => {
+  const payload = {cmd: 'notify', message, type, ...extra};
+  try {
+    parent.command(payload);
+  }
+  catch (e) {
+    try {
+      parent.postMessage(payload, location.origin);
+    }
+    catch (e2) {
+      console.error('notify failed:', message, e2);
+    }
+  }
+};
+
+// convert a stalled step (file read, key derivation) into a visible error
+const withTimeout = (promise, timeout, message) => Promise.race([
+  promise,
+  new Promise((_, reject) => setTimeout(() => reject(Error(message)), timeout))
+]);
+
 const inPopup = new URLSearchParams(location.search).get('mode') === 'popup';
 
 /* hand the current state over to a regular browser tab */
@@ -31,16 +54,29 @@ const open = async (database, keypath) => {
     await chrome.storage.local.set({keypath});
   }
 
-  parent.command({
-    cmd: 'navigate',
-    href: 'search/index.html',
-    data: {
-      password: self.password.value,
-      weakPassword: self.password.value.length < 8,
-      keypath,
-      database
-    }
-  });
+  // Ask the host page to swap the frame to the search view; the payload
+  // is delivered once the search page reports that it is ready. The
+  // delayed self-navigation is a safety net for the case where the
+  // host-driven navigation never commits (on a successful navigation
+  // this context is destroyed, so the timer dies with it).
+  try {
+    parent.postMessage({
+      cmd: 'request-navigation',
+      href: 'search/index.html',
+      data: {
+        password: self.password.value,
+        weakPassword: self.password.value.length < 8,
+        keypath,
+        database
+      }
+    }, location.origin);
+  }
+  catch (e) {
+    console.error(e);
+  }
+  setTimeout(() => {
+    location.href = '../search/index.html';
+  }, 2000);
 };
 
 const storage = new Storage('file');
@@ -96,13 +132,13 @@ self.openDB.onclick = async e => {
       excludeAcceptAllOption: true,
       multiple: false
     });
-    const file = await handle.getFile();
+    const file = await withTimeout(handle.getFile(), 10000, 'Timed out reading the selected vault file');
     const json = await new Response(file).json();
 
     // is password valid?
     e.target.value = 'Processing File...';
     const vault = new AegisVault(json);
-    const db = await vault.decrypt(self.password.value);
+    const db = await withTimeout(vault.decrypt(self.password.value), 30000, 'Timed out decrypting the vault');
 
     // store password?
     if (prefs['password-on-session']) {
@@ -118,15 +154,11 @@ self.openDB.onclick = async e => {
       keypath = await save(handle);
     }
 
-    open(db, keypath);
+    await open(db, keypath);
   }
   catch (e) {
     console.error(e);
-    parent.command({
-      cmd: 'notify',
-      type: 'error',
-      message: vaultErrorMessage(e)
-    });
+    notifyParent(vaultErrorMessage(e));
     self.password.focus();
   }
   e.target.disabled = false;
@@ -170,13 +202,13 @@ self.openRemote.onclick = async e => {
       }
     }
 
-    const file = await handle.getFile();
+    const file = await withTimeout(handle.getFile(), 10000, 'Timed out reading the selected vault file');
     const json = await new Response(file).json();
 
     // is password valid?
     e.target.value = 'Processing File...';
     const vault = new AegisVault(json);
-    const db = await vault.decrypt(self.password.value);
+    const db = await withTimeout(vault.decrypt(self.password.value), 30000, 'Timed out decrypting the vault');
 
     // store password?
     if (prefs['password-on-session']) {
@@ -196,15 +228,11 @@ self.openRemote.onclick = async e => {
       keypath = await save(handle);
     }
 
-    open(db, keypath);
+    await open(db, keypath);
   }
   catch (e) {
     console.error(e);
-    parent.command({
-      cmd: 'notify',
-      type: 'error',
-      message: vaultErrorMessage(e)
-    });
+    notifyParent(vaultErrorMessage(e));
     self.password.focus();
   }
   e.target.disabled = false;
@@ -291,15 +319,11 @@ self.createDB.onclick = async e => {
       });
     }
 
-    open(db, keypath);
+    await open(db, keypath);
   }
   catch (e) {
     console.error(e);
-    parent.command({
-      cmd: 'notify',
-      type: 'error',
-      message: vaultErrorMessage(e)
-    });
+    notifyParent(vaultErrorMessage(e));
     self.password.focus();
   }
   e.target.disabled = false;
@@ -351,16 +375,19 @@ self.stored.onchange = async e => {
   const {handle, keypath} = option;
 
   if (handle) {
+    // the select has no progress label of its own; surface the stage
+    notifyParent('Unlocking the database...', 'info', {timeout: 5000});
+    e.target.disabled = true;
     try {
       // Origin-private handles need no grant (see storage/core.js).
       await ensurePermission(handle, 'read');
 
       // is password valid?
-      const file = await handle.getFile();
+      const file = await withTimeout(handle.getFile(), 10000, 'Timed out reading the vault file');
       const json = await new Response(file).json();
 
       const vault = new AegisVault(json);
-      const db = await vault.decrypt(self.password.value);
+      const db = await withTimeout(vault.decrypt(self.password.value), 30000, 'Timed out decrypting the vault');
 
       const prefs = await chrome.storage.local.get({
         'password-on-session': true
@@ -373,7 +400,7 @@ self.stored.onchange = async e => {
         });
       }
 
-      open(db, keypath);
+      await open(db, keypath);
     }
     catch (e) {
       console.error(e);
@@ -384,14 +411,11 @@ self.stored.onchange = async e => {
         e.target.selectedIndex = 0;
       }
 
-      parent.command({
-        cmd: 'notify',
-        type: 'error',
-        message: vaultErrorMessage(e)
-      });
+      notifyParent(vaultErrorMessage(e));
       self.password.focus();
       self.stored.selectedIndex = 0;
     }
+    e.target.disabled = false;
   }
 };
 
@@ -455,6 +479,27 @@ self.last.onclick = e => {
   self.stored.value = self.last.keypath;
   self.stored.dispatchEvent(new Event('change'));
 };
+
+// explicit submit routing: pressing Enter must always move the user
+// forward, regardless of how the browser resolves implicit submission
+document.getElementById('content').addEventListener('submit', e => {
+  e.preventDefault();
+});
+self.password.addEventListener('keydown', e => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    if (self.stored.selectedIndex > 0) {
+      self.stored.dispatchEvent(new Event('change'));
+    }
+    else {
+      self.openDB.click();
+    }
+  }
+});
+// password managers may fill the value without firing an `input` event
+self.password.addEventListener('change', () => {
+  self.password.dispatchEvent(new Event('input'));
+});
 
 // keyboard support
 onkeydown = e => {

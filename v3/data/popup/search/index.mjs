@@ -498,6 +498,10 @@ onmessage = e => {
   }
 };
 
+// signal the host page that listeners are attached and the vault
+// payload can be delivered
+parent.postMessage({cmd: 'frame-ready'}, location.origin);
+
 // keyboard support
 onkeydown = e => {
   const meta = e.ctrlKey || e.metaKey;
